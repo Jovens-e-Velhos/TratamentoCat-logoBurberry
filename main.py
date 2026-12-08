@@ -27,7 +27,13 @@ def codigo_fabricante(self, planilhaFabricantes):
         return None
     
     nome_busca = self.strip().upper()
-    encontrados = planilhaFabricantes[planilhaFabricantes['Nome'].astype(str).str.strip().str.upper() == nome_busca]
+    # Se o nome se repete, vale a primeira linha; códigos marcados como "inativar" são ignorados.
+    codigos = planilhaFabricantes['Código Interno']
+    encontrados = planilhaFabricantes[
+        (planilhaFabricantes['Nome'].astype(str).str.strip().str.upper() == nome_busca)
+        & codigos.notna()
+        & ~codigos.astype(str).str.contains('inativ', case=False)
+    ]
     
     if encontrados.empty:
         return None
@@ -70,11 +76,11 @@ def criacao_planilha_catalogo(planilhaOg):
     identificadores = []
     fabricantes = []
     unidade_negocio = []
-    
+
     produtos_nao_cad = []
     identificadores_nao_cad = []
     fabricantes_nao_cad = []
-    
+
     operadores_nao_cad = {}
     operadores_nao_cad_iden = {}
     
@@ -111,7 +117,7 @@ def criacao_planilha_catalogo(planilhaOg):
         unidade_negocio.append({h: None for h in HEADERS_UNIDADES_NEGOCIO})
         
         codigo_fabricante_valor = codigo_fabricante(nome_fabricantes, planilhaFabricantes)
-    
+
         if codigo_fabricante_valor is not None:
             produtos.append(produto_row)
             identificadores.append(identificadores_row)
@@ -123,7 +129,7 @@ def criacao_planilha_catalogo(planilhaOg):
                 'Mensagem Importação'                  : None,
                 'REMOVER'                              : None,
             })
-    
+
         else:
             produtos_nao_cad.append(produto_row)
             identificadores_nao_cad.append(identificadores_row)
@@ -135,7 +141,7 @@ def criacao_planilha_catalogo(planilhaOg):
                 'Mensagem Importação'                  : None,
                 'REMOVER'                              : None,
             })
-            
+
             if nome_fabricantes not in operadores_nao_cad:
                 operadores_nao_cad[nome_fabricantes] = {
                     'Código Interno'         : row['Manufacturer #'],
@@ -169,7 +175,7 @@ def criacao_planilha_catalogo(planilhaOg):
     df_identificadores_naocad = pd.DataFrame(identificadores_nao_cad, columns=HEADERS_IDENTIFICADORES)
     df_fabricantes_naocad = pd.DataFrame(fabricantes_nao_cad, columns=HEADERS_FABRICANTES)
     df_unidade_negocio_naocad = pd.DataFrame(columns=HEADERS_UNIDADES_NEGOCIO)
-    
+
     df_operadores_naocad = pd.DataFrame(list(operadores_nao_cad.values()), columns=HEADERS_OPERADORES)
     df_identificadores_operadores_vazio = pd.DataFrame(list(operadores_nao_cad_iden.values()),columns=HEADERS_OPERADORES_IDEN)
     
@@ -179,7 +185,7 @@ def criacao_planilha_catalogo(planilhaOg):
         'Fabricantes'             : df_fabricantes_naocad,
         'UnidadesNegocio'         : df_unidade_negocio_naocad,
         }
-    
+
     fabricantes_nao_cadastrados = {
         'Operadores'       : df_operadores_naocad,
         'Identificadores'  : df_identificadores_operadores_vazio,
@@ -188,7 +194,7 @@ def criacao_planilha_catalogo(planilhaOg):
     return (
         df_produtos, df_identificadores, df_fabricantes, df_unidade_negocio,
         itens_nao_cadastrados, fabricantes_nao_cadastrados
-    )  
+    )
 
 def salvar_planilhas(df_produtos, df_identificadores, df_fabricantes, df_unidades_negocio,
                       itens_nao_cadastrados, fabricantes_nao_cadastrados):
@@ -210,9 +216,22 @@ def salvar_planilhas(df_produtos, df_identificadores, df_fabricantes, df_unidade
     return
 
 
+# O valor de um campo vai até o próximo separador " - ", o próximo rótulo ("XXX:") ou o fim do texto.
+FIM_VALOR = r'(?=\s*-\s|\s+[^\W\d_]+:|\s*$)'
+
 def remocao_campo(texto, campo):
+    # Remove o rótulo e o valor inteiro (ex.: "COMPRIMENTO: Above knee").
     return re.sub(
-        rf'\s+{campo}+:+\s*\S+',
+        rf'\s*(?<![^\W\d_]){campo}:\s*.*?{FIM_VALOR}',
+        '',
+        texto,
+        flags=re.IGNORECASE
+    )
+
+def remocao_valores_vazios(texto):
+    # Remove qualquer atributo cujo valor seja N/A (#N/A, n/a, "N/A knee"...), nan, None ou vazio.
+    return re.sub(
+        rf'\s*(?<![^\W\d_])[^\W\d_]+:\s*(?:(?:#?N\s*/\s*A|nan|none|null)(?![^\W_]).*?)?{FIM_VALOR}',
         '',
         texto,
         flags=re.IGNORECASE
@@ -241,7 +260,7 @@ def limpeza_tratamento (self):
 }
     
     PADRAO = {
-        '(CANADA ONLY)', '(FOR FILLING ONLY)',
+        '(CANADA ONLY)', '(FOR FILLING ONLY)', '(MOULDED COMPONENTS)',
     }
     
     texto = self
@@ -252,9 +271,10 @@ def limpeza_tratamento (self):
         for campos, categoria in REGRAS.items():
             if any(cat in texto_upper for cat in categoria):
                 texto = remocao_campo(texto, campos)
-        tratamento = re.sub(r'\s+\w+:+\s*nan\b','',texto)
+        tratamento = remocao_valores_vazios(texto)
         tratamento = re.sub(r'(\s*-\s*)+', ' - ', tratamento)
         tratamento = re.sub(padrao, '',tratamento, flags=re.IGNORECASE)
+        tratamento = re.sub(r'\s{2,}', ' ', tratamento)
         tratamento = tratamento.strip(' -').strip() 
               
         return tratamento
@@ -484,19 +504,29 @@ def traducao (self):
     'COW GRAIN LEATHER (BOS TAURUS)': 'COURO BOVINO',
     'Above knee'                    : 'ACIMA DO JOELHO',
     'Half lined'                    : 'MEIO FORRO',
-    'LAMB LEATHER (OVIS ARIES ARIES)':'COURO DE CORDEIRO'
+    'LAMB LEATHER (OVIS ARIES ARIES)':'COURO DE CORDEIRO',
+    'CALF SUEDE (BOS TAURUS)'       : 'COURO BOVINO',
+    'MULBERRY SILK'                 : 'SEDA',
+    'THERMOPLASTIC POLYURETHANE'    : 'POLIURETANO',
+    'MANGA: Short'                  : 'MANGA CURTA',
+    'MANGA: Long'                   : 'MANGA LONGA',
+    'MANGA: Sleeveless'             : 'SEM MANGA',
+    'CALF SPLIT LEATHER (BOS TAURUS)': 'COURO BOVINO',
 }
     termos_ordenados = sorted(DICIONARIO_TRADUCAO.keys(), key=len, reverse=True)
     resposta = self
     
     for termo in termos_ordenados:
         
-        if re.search(rf'\b{re.escape(termo)}\b', self, flags=re.IGNORECASE):
+        # Lookarounds em vez de \b: funcionam também com termos que terminam em ")" ou "."
+        padrao_termo = rf'(?<!\w){re.escape(termo)}(?!\w)'
+
+        if re.search(padrao_termo, self, flags=re.IGNORECASE):
             print(f'BATEU: {termo} > {DICIONARIO_TRADUCAO[termo]}')
-        
+
         resultado = DICIONARIO_TRADUCAO[termo]
         resposta = re.sub(
-        rf'\b{re.escape(termo)}\b',
+        padrao_termo,
         resultado,
         resposta,
         flags=re.IGNORECASE

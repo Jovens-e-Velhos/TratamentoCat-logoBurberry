@@ -541,6 +541,13 @@ const DICIONARIO_TRADUCAO = {
   'COW GRAIN LEATHER (BOS TAURUS)': 'COURO BOVINO',
   'Above knee': 'ACIMA DO JOELHO', 'Half lined': 'MEIO FORRO',
   'LAMB LEATHER (OVIS ARIES ARIES)': 'COURO DE CORDEIRO',
+  'CALF SUEDE (BOS TAURUS)': 'COURO BOVINO',
+  'MULBERRY SILK': 'SEDA',
+  'THERMOPLASTIC POLYURETHANE': 'POLIURETANO',
+  'MANGA: Short': 'MANGA CURTA',
+  'MANGA: Long': 'MANGA LONGA',
+  'MANGA: Sleeveless': 'SEM MANGA',
+  'CALF SPLIT LEATHER (BOS TAURUS)': 'COURO BOVINO',
 };
 
 // ─── REGRAS DE LIMPEZA ────────────────────────────────────────────────────────
@@ -553,10 +560,22 @@ const REGRAS = {
   'SOLA':        ['CASACO','CARDIGA','CAMISETA','CAMISA','BOLSA','PORTA CARTAO','CALCA','SUETER','ECHARPE','LENCO','CINTO','OCULOS','VELA'],
 };
 
-const PADROES_REMOVER = ['(CANADA ONLY)', '(FOR FILLING ONLY)'];
+const PADROES_REMOVER = ['(CANADA ONLY)', '(FOR FILLING ONLY)', '(MOULDED COMPONENTS)'];
 
+// O valor de um campo vai até o próximo separador " - ", o próximo rótulo ("XXX:") ou o fim do texto.
+const FIM_VALOR = '(?=\\s*-\\s|\\s+\\p{L}+:|\\s*$)';
+
+// Remove o rótulo e o valor inteiro (ex.: "COMPRIMENTO: Above knee").
 function remocaoCampo(texto, campo) {
-  return texto.replace(new RegExp(`\\s+${campo}+:+\\s*\\S+`, 'gi'), '');
+  return texto.replace(new RegExp(`\\s*(?<!\\p{L})${campo}:\\s*.*?${FIM_VALOR}`, 'giu'), '');
+}
+
+// Remove qualquer atributo cujo valor seja N/A (#N/A, n/a, "N/A knee"...), nan, null, undefined ou vazio.
+function remocaoValoresVazios(texto) {
+  return texto.replace(
+    new RegExp(`\\s*(?<!\\p{L})\\p{L}+:\\s*(?:(?:#?N\\s*\\/\\s*A|nan|null|undefined)(?![\\p{L}\\d]).*?)?${FIM_VALOR}`, 'giu'),
+    ''
+  );
 }
 
 function limpezaTratamento(texto) {
@@ -568,10 +587,11 @@ function limpezaTratamento(texto) {
       t = remocaoCampo(t, campo);
     }
   }
-  t = t.replace(/\s+\w+:+\s*nan\b/gi, '');
+  t = remocaoValoresVazios(t);
   t = t.replace(/(\s*-\s*)+/g, ' - ');
   const padrao = PADROES_REMOVER.map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   t = t.replace(new RegExp(padrao, 'gi'), '');
+  t = t.replace(/\s{2,}/g, ' ');
   t = t.replace(/^[\s-]+|[\s-]+$/g, '').trim();
   return t;
 }
@@ -582,7 +602,8 @@ function traducao(texto) {
   let r = texto;
   for (const termo of termos) {
     r = r.replace(
-      new RegExp(`\\b${termo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'),
+      // Lookarounds em vez de \b: funcionam também com termos que terminam em ")" ou "."
+      new RegExp(`(?<![\\p{L}\\p{N}_])${termo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'giu'),
       DICIONARIO_TRADUCAO[termo]
     );
   }
@@ -600,12 +621,16 @@ function extracaoDenominacao(texto) {
 
 // ─── LOOKUP FABRICANTE ────────────────────────────────────────────────────────
 
+// Nome → Código Interno. Se o nome se repete, vale a primeira linha;
+// códigos marcados como "inativar" são ignorados.
 function buildFabIndex(planilhaFab) {
   const idx = {};
   for (const row of planilhaFab) {
-    if (row['Nome']) {
-      idx[String(row['Nome']).trim().toUpperCase()] = row['Código Interno'];
-    }
+    const codigo = row['Código Interno'];
+    if (!row['Nome'] || codigo === null || codigo === undefined || codigo === '') continue;
+    if (/inativ/i.test(String(codigo))) continue;
+    const chave = String(row['Nome']).trim().toUpperCase();
+    if (!(chave in idx)) idx[chave] = codigo;
   }
   return idx;
 }
